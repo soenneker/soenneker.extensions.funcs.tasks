@@ -35,7 +35,9 @@ public static class FuncsTasksExtension
             Task t0 = enumerator.Current(arg);
             enumerator.MoveNext();
             Task t1 = enumerator.Current(arg);
-            return Task.WhenAll(t0, t1);
+            return t0 is { IsCompletedSuccessfully: true } && t1 is { IsCompletedSuccessfully: true }
+                ? Task.CompletedTask
+                : Task.WhenAll(t0!, t1!);
         }
 
         // 3+: rent buffer to avoid allocating Task[] every call
@@ -46,8 +48,7 @@ public static class FuncsTasksExtension
             foreach (Func<T, Task> subscriber in invocationList)
                 rented[i++] = subscriber(arg);
 
-            // WhenAll only observes the first 'len' tasks
-            return WhenAllAndReturn(rented, len);
+            return WhenAllUnlessCompleted(rented, len);
         }
         finally
         {
@@ -83,7 +84,9 @@ public static class FuncsTasksExtension
             Task t0 = enumerator.Current();
             enumerator.MoveNext();
             Task t1 = enumerator.Current();
-            return Task.WhenAll(t0, t1);
+            return t0 is { IsCompletedSuccessfully: true } && t1 is { IsCompletedSuccessfully: true }
+                ? Task.CompletedTask
+                : Task.WhenAll(t0!, t1!);
         }
 
         Task[] rented = ArrayPool<Task>.Shared.Rent(len);
@@ -93,7 +96,7 @@ public static class FuncsTasksExtension
             foreach (Func<Task> subscriber in invocationList)
                 rented[i++] = subscriber();
 
-            return WhenAllAndReturn(rented, len);
+            return WhenAllUnlessCompleted(rented, len);
         }
         finally
         {
@@ -103,8 +106,15 @@ public static class FuncsTasksExtension
     }
 
     // Avoid allocating an exact-sized array; still feed WhenAll with only the used prefix.
-    private static Task WhenAllAndReturn(Task[] tasks, int length)
+    private static Task WhenAllUnlessCompleted(Task[] tasks, int length)
     {
-        return Task.WhenAll(tasks.AsSpan(0, length));
+        ReadOnlySpan<Task> pending = tasks.AsSpan(0, length);
+        foreach (Task task in pending)
+        {
+            if (task is not { IsCompletedSuccessfully: true })
+                return Task.WhenAll(pending);
+        }
+
+        return Task.CompletedTask;
     }
 }
