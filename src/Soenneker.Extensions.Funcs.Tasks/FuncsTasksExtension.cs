@@ -23,6 +23,7 @@ public static class FuncsTasksExtension
         if (handler.HasSingleTarget)
             return handler(arg);
 
+        Task first = null!;
         Task[]? pending = null;
         int count = 0;
         try
@@ -31,10 +32,10 @@ public static class FuncsTasksExtension
             {
                 Task task = subscriber(arg);
                 if (task is not { IsCompletedSuccessfully: true })
-                    AddPending(ref pending, ref count, task!);
+                    AddPending(ref pending, ref count, ref first, task!);
             }
 
-            return count == 0 ? Task.CompletedTask : Task.WhenAll(pending.AsSpan(0, count));
+            return count == 0 ? Task.CompletedTask : WhenAll(pending, count, first);
         }
         finally
         {
@@ -57,6 +58,7 @@ public static class FuncsTasksExtension
         if (handler.HasSingleTarget)
             return handler();
 
+        Task first = null!;
         Task[]? pending = null;
         int count = 0;
         try
@@ -65,10 +67,10 @@ public static class FuncsTasksExtension
             {
                 Task task = subscriber();
                 if (task is not { IsCompletedSuccessfully: true })
-                    AddPending(ref pending, ref count, task!);
+                    AddPending(ref pending, ref count, ref first, task!);
             }
 
-            return count == 0 ? Task.CompletedTask : Task.WhenAll(pending.AsSpan(0, count));
+            return count == 0 ? Task.CompletedTask : WhenAll(pending, count, first);
         }
         finally
         {
@@ -77,9 +79,27 @@ public static class FuncsTasksExtension
         }
     }
 
-    private static void AddPending(ref Task[]? pending, ref int count, Task task)
+    private static Task WhenAll(Task[]? pending, int count, Task first) => count switch
     {
-        pending ??= ArrayPool<Task>.Shared.Rent(8);
+        1 => Task.WhenAll(new ReadOnlySpan<Task>(in first)),
+        _ => Task.WhenAll(pending.AsSpan(0, count))
+    };
+
+    private static void AddPending(ref Task[]? pending, ref int count, ref Task first, Task task)
+    {
+        if (count == 0)
+        {
+            first = task;
+            count = 1;
+            return;
+        }
+
+        if (pending is null)
+        {
+            pending = ArrayPool<Task>.Shared.Rent(8);
+            pending[0] = first;
+        }
+
         if (count == pending.Length)
         {
             Task[] larger = ArrayPool<Task>.Shared.Rent(checked(count * 2));
