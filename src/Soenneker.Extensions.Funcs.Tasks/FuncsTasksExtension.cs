@@ -23,19 +23,37 @@ public static class FuncsTasksExtension
         if (handler.HasSingleTarget)
             return handler(arg);
 
-        Task first = null!;
+        var subscribers = Delegate.EnumerateInvocationList(handler);
+        while (subscribers.MoveNext())
+        {
+            Task task = subscribers.Current(arg);
+            if (task is not { IsCompletedSuccessfully: true })
+                return AwaitRemaining(subscribers, task!, arg);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static Task AwaitRemaining<T>(Delegate.InvocationListEnumerator<Func<T, Task>> subscribers, Task first, T arg)
+    {
+        Span<Task> buffer = [first, null!, null!, null!, null!, null!, null!, null!];
         Task[]? pending = null;
-        int count = 0;
+        int count = 1;
         try
         {
-            foreach (Func<T, Task> subscriber in Delegate.EnumerateInvocationList(handler))
+            while (subscribers.MoveNext())
             {
-                Task task = subscriber(arg);
+                Task task = subscribers.Current(arg);
                 if (task is not { IsCompletedSuccessfully: true })
-                    AddPending(ref pending, ref count, ref first, task!);
+                {
+                    if (count == buffer.Length)
+                        buffer = Grow(buffer, ref pending);
+
+                    buffer[count++] = task!;
+                }
             }
 
-            return count == 0 ? Task.CompletedTask : WhenAll(pending, count, first);
+            return Task.WhenAll(buffer[..count]);
         }
         finally
         {
@@ -58,19 +76,37 @@ public static class FuncsTasksExtension
         if (handler.HasSingleTarget)
             return handler();
 
-        Task first = null!;
+        var subscribers = Delegate.EnumerateInvocationList(handler);
+        while (subscribers.MoveNext())
+        {
+            Task task = subscribers.Current();
+            if (task is not { IsCompletedSuccessfully: true })
+                return AwaitRemaining(subscribers, task!);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static Task AwaitRemaining(Delegate.InvocationListEnumerator<Func<Task>> subscribers, Task first)
+    {
+        Span<Task> buffer = [first, null!, null!, null!, null!, null!, null!, null!];
         Task[]? pending = null;
-        int count = 0;
+        int count = 1;
         try
         {
-            foreach (Func<Task> subscriber in Delegate.EnumerateInvocationList(handler))
+            while (subscribers.MoveNext())
             {
-                Task task = subscriber();
+                Task task = subscribers.Current();
                 if (task is not { IsCompletedSuccessfully: true })
-                    AddPending(ref pending, ref count, ref first, task!);
+                {
+                    if (count == buffer.Length)
+                        buffer = Grow(buffer, ref pending);
+
+                    buffer[count++] = task!;
+                }
             }
 
-            return count == 0 ? Task.CompletedTask : WhenAll(pending, count, first);
+            return Task.WhenAll(buffer[..count]);
         }
         finally
         {
@@ -79,36 +115,15 @@ public static class FuncsTasksExtension
         }
     }
 
-    private static Task WhenAll(Task[]? pending, int count, Task first) => count switch
+    private static Task[] Grow(ReadOnlySpan<Task> buffer, ref Task[]? pending)
     {
-        1 => Task.WhenAll(new ReadOnlySpan<Task>(in first)),
-        _ => Task.WhenAll(pending.AsSpan(0, count))
-    };
+        Task[] larger = ArrayPool<Task>.Shared.Rent(checked(buffer.Length * 2));
+        buffer.CopyTo(larger);
+        if (pending is not null)
+            Return(pending, buffer.Length);
 
-    private static void AddPending(ref Task[]? pending, ref int count, ref Task first, Task task)
-    {
-        if (count == 0)
-        {
-            first = task;
-            count = 1;
-            return;
-        }
-
-        if (pending is null)
-        {
-            pending = ArrayPool<Task>.Shared.Rent(8);
-            pending[0] = first;
-        }
-
-        if (count == pending.Length)
-        {
-            Task[] larger = ArrayPool<Task>.Shared.Rent(checked(count * 2));
-            pending.AsSpan().CopyTo(larger);
-            Return(pending, count);
-            pending = larger;
-        }
-
-        pending[count++] = task;
+        pending = larger;
+        return larger;
     }
 
     private static void Return(Task[] tasks, int count)
